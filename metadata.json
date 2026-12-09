@@ -1,0 +1,6 @@
+{
+  "name": "Decay Delay — Modular Sound Technologies",
+  "description": "Hybrid JUCE 8 C++ & React tape-degradation delay audio plugin inspired by The Disintegration Loops, built for Standalone, VST3, and AU across macOS, Windows, and Linux.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
