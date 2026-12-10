@@ -23,7 +23,7 @@ jobs:
       matrix:
         include:
           - platform: macOS
-            os: macos-14
+            os: macos-15
             formats: "AU VST3 Standalone"
           - platform: Windows
             os: windows-2022   # pinned: windows-latest may resolve to the VS2026 image, which lacks the VS 17 2022 generator
@@ -107,7 +107,7 @@ jobs:
         shell: pwsh
         run: |
           cmake -B build -G "Visual Studio 17 2022" -A x64 `
-            -DJUCE_WEBVIEW2_PACKAGE_LOCATION="$env:WEBVIEW2_DIR"
+            -DJUCE_WEBVIEW2_PACKAGE_LOCATION="$env:GITHUB_WORKSPACE/deps/webview2"
 
       - name: Configure CMake (Linux)
         if: matrix.platform == 'Linux'
