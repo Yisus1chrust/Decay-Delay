@@ -115,3 +115,13 @@
     animation-duration: 0.01ms !important;
   }
 }
+
+/* ViewportScaler: scales the fixed-size design canvas to fit any plugin window */
+.viewport-scale-shell {
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+}
+.viewport-scale-root {
+  will-change: transform;
+}

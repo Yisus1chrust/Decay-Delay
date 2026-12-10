@@ -10,6 +10,7 @@ import {
 } from './types/plugin';
 import { juceBridge, loadLocalState, saveLocalState } from './bridge/juceBridge';
 import { DecayDelayPedal } from './components/DecayDelayPedal';
+import { DESIGN_H, ViewportScaler } from './components/ViewportScaler';
 
 export default function App() {
   const isNativeJuce = juceBridge.isNative();
@@ -164,7 +165,8 @@ export default function App() {
   }, []);
 
   return (
-    <main className="min-h-screen w-full bg-[#EBF0F4] flex items-center justify-center p-3 sm:p-5">
+    <ViewportScaler>
+    <main className="w-full bg-[#EBF0F4] flex items-center justify-center p-3 sm:p-5" style={{ minHeight: DESIGN_H }}>
       <DecayDelayPedal
         params={params}
         presetName={presetName}
@@ -183,5 +185,6 @@ export default function App() {
         onDeleteUserPreset={handleDeleteUserPreset}
       />
     </main>
+    </ViewportScaler>
   );
 }

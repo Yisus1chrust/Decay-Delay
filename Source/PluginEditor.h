@@ -16,10 +16,13 @@ public:
 private:
     void timerCallback() override;
     std::optional<juce::WebBrowserComponent::Resource> handleResourceRequest(const juce::String& url);
+    static juce::String getMimeTypeForExtension(const juce::String& path);
 
     DecayDelayAudioProcessor& audioProcessor;
     std::unique_ptr<juce::WebBrowserComponent> webView;
+    std::unique_ptr<juce::MemoryInputStream> zipMemoryStream;
     std::unique_ptr<juce::ZipFile> embeddedWebAssets;
+    juce::File localWebUiRoot;
 
     uint64_t lastSyncedRevision = 0;
 
