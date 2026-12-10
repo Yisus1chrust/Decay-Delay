@@ -335,7 +335,7 @@ juce::var DecayDelayAudioProcessor::getSerializedStateVar(bool includeUserPreset
     root->setProperty("params", getCurrentParamsVar());
     root->setProperty("ui", juce::var(uiObj));
     root->setProperty("hostBpm", getEffectiveBpm());
-    root->setProperty("revision", static_cast<int64_t>(stateRevision.load(std::memory_order_acquire)));
+    root->setProperty("revision", static_cast<juce::int64>(stateRevision.load(std::memory_order_acquire)));
 
     if (includeUserPresets)
         root->setProperty("userPresets", listUserPresetsVar());
