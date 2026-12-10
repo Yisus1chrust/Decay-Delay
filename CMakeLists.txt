@@ -34,33 +34,22 @@ else()
 endif()
 
 # ==============================================================================
-# Bundle Built React/Vite Web UI (dist/) into BinaryData
+# Embed the single-file React/Vite UI (dist/index.html) as JUCE BinaryData
+# (run `npm ci && npm run build` first; vite-plugin-singlefile inlines all assets)
 # ==============================================================================
 set(WEB_DIST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/dist")
-set(WEB_UI_GEN_DIR "${CMAKE_BINARY_DIR}/generated")
-set(WEB_UI_ZIP "${WEB_UI_GEN_DIR}/web_ui.zip")
 
 if(NOT EXISTS "${WEB_DIST_DIR}/index.html")
     message(FATAL_ERROR
-        "Built React/Vite assets were not found at '${WEB_DIST_DIR}/index.html'.\n"
+        "Built UI not found at '${WEB_DIST_DIR}/index.html'.\n"
         "Run 'npm ci && npm run build' before configuring CMake."
     )
-endif()
-
-file(MAKE_DIRECTORY "${WEB_UI_GEN_DIR}")
-execute_process(
-    COMMAND "${CMAKE_COMMAND}" -E tar cf "${WEB_UI_ZIP}" --format=zip .
-    WORKING_DIRECTORY "${WEB_DIST_DIR}"
-    RESULT_VARIABLE ZIP_RESULT
-)
-if(NOT ZIP_RESULT EQUAL 0)
-    message(FATAL_ERROR "Failed to archive '${WEB_DIST_DIR}' into '${WEB_UI_ZIP}'.")
 endif()
 
 juce_add_binary_data(DecayDelayWebAssets
     HEADER_NAME "BinaryData.h"
     NAMESPACE BinaryData
-    SOURCES "${WEB_UI_ZIP}"
+    SOURCES "${WEB_DIST_DIR}/index.html"
 )
 set_target_properties(DecayDelayWebAssets PROPERTIES POSITION_INDEPENDENT_CODE TRUE)
 
@@ -133,25 +122,3 @@ target_link_libraries(DecayDelay
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags
 )
-
-# ==============================================================================
-# Copy Web UI Assets into Every Platform Binary Resource Directory
-# ==============================================================================
-foreach(FORMAT_NAME IN LISTS PLUGIN_FORMATS)
-    set(FORMAT_TARGET "DecayDelay_${FORMAT_NAME}")
-    if(TARGET ${FORMAT_TARGET})
-        if(APPLE)
-            add_custom_command(TARGET ${FORMAT_TARGET} POST_BUILD
-                COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_BUNDLE_CONTENT_DIR:${FORMAT_TARGET}>/Resources/WebUI"
-                COMMAND "${CMAKE_COMMAND}" -E copy_directory "${WEB_DIST_DIR}" "$<TARGET_BUNDLE_CONTENT_DIR:${FORMAT_TARGET}>/Resources/WebUI"
-                COMMENT "Copying React/Vite dist assets into ${FORMAT_TARGET} macOS bundle Resources/WebUI"
-            )
-        else()
-            add_custom_command(TARGET ${FORMAT_TARGET} POST_BUILD
-                COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:${FORMAT_TARGET}>/Resources/WebUI"
-                COMMAND "${CMAKE_COMMAND}" -E copy_directory "${WEB_DIST_DIR}" "$<TARGET_FILE_DIR:${FORMAT_TARGET}>/Resources/WebUI"
-                COMMENT "Copying React/Vite dist assets into ${FORMAT_TARGET} Resources/WebUI"
-            )
-        endif()
-    endif()
-endforeach()

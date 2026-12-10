@@ -87,6 +87,9 @@ function normalizeParams(raw: unknown): DecayDelayParams {
     trails: typeof rawParams.trails === 'boolean' ? rawParams.trails : DEFAULT_PARAMS.trails,
     freeze: typeof rawParams.freeze === 'boolean' ? rawParams.freeze : DEFAULT_PARAMS.freeze,
     bypass: typeof rawParams.bypass === 'boolean' ? rawParams.bypass : DEFAULT_PARAMS.bypass,
+    wowRate: typeof rawParams.wowRate === 'number' ? rawParams.wowRate : DEFAULT_PARAMS.wowRate,
+    wowDepth: typeof rawParams.wowDepth === 'number' ? rawParams.wowDepth : DEFAULT_PARAMS.wowDepth,
+    tapeSat: typeof rawParams.tapeSat === 'number' ? rawParams.tapeSat : DEFAULT_PARAMS.tapeSat,
   };
 }
 
@@ -179,17 +182,49 @@ export function saveLocalState(state: FullPluginState): void {
   }
 }
 
+/** Invoke a registered JUCE native function (resolves null outside the plugin). */
+export function callNative<T = unknown>(name: string, ...params: unknown[]): Promise<T | null> {
+  return invokeJuceNative<T>(name, params);
+}
+
+/** Full plugin state from JUCE on load (falls back to localStorage in a browser). */
+export async function getJuceInitialState(): Promise<FullPluginState> {
+  if (isJuceWebView()) {
+    const res = await invokeJuceNative('requestFullState', []);
+    const normalized = normalizeIncomingState(res);
+    if (normalized) return normalized;
+  }
+  return loadLocalState();
+}
+
+/** Push changed UI state (parameters and/or preset name) to the processor. */
+export function syncStateToJuce(state: {
+  params?: Partial<DecayDelayParams>;
+  ui?: { presetName?: string };
+}): void {
+  if (!isJuceWebView()) return;
+  if (state.params) {
+    for (const [key, value] of Object.entries(state.params)) {
+      if (value !== undefined) void invokeJuceNative('setParameter', [key, value]);
+    }
+  }
+  if (state.ui?.presetName !== undefined) {
+    void invokeJuceNative('setUiState', ['presetName', state.ui.presetName]);
+  }
+}
+
+async function loadNativePresetLibrary(): Promise<UserPresetRecord[]> {
+  return normalizeUserPresetsList(await callNative('loadPresets'));
+}
+
+async function saveNativePresetLibrary(list: UserPresetRecord[]): Promise<boolean> {
+  return Boolean(await callNative<boolean>('savePresets', list));
+}
+
 export const juceBridge = {
   isNative: isJuceWebView,
 
-  async requestFullState(): Promise<FullPluginState> {
-    if (isJuceWebView()) {
-      const res = await invokeJuceNative('requestFullState', []);
-      const normalized = normalizeIncomingState(res);
-      if (normalized) return normalized;
-    }
-    return loadLocalState();
-  },
+  requestFullState: getJuceInitialState,
 
   setParameter<K extends keyof DecayDelayParams>(paramId: K, value: DecayDelayParams[K]): void {
     if (isJuceWebView()) {
@@ -233,8 +268,7 @@ export const juceBridge = {
 
   async listUserPresets(): Promise<UserPresetRecord[]> {
     if (isJuceWebView()) {
-      const res = await invokeJuceNative('listUserPresets', []);
-      return normalizeUserPresetsList(res);
+      return loadNativePresetLibrary();
     }
     return loadLocalUserPresets();
   },
@@ -246,12 +280,18 @@ export const juceBridge = {
     }
 
     if (isJuceWebView()) {
-      const raw = (await invokeJuceNative('saveUserPreset', [trimmed])) as Record<string, unknown> | null;
-      if (!raw) return { ok: false, error: 'Could not communicate with plugin preset manager.' };
+      const library = await loadNativePresetLibrary();
+      const nextLib = [
+        ...library.filter((p) => p.name.toLowerCase() !== trimmed.toLowerCase()),
+        { name: trimmed, params: { ...currentParams } },
+      ].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+      if (!(await saveNativePresetLibrary(nextLib))) {
+        return { ok: false, error: 'Could not write the preset library.' };
+      }
+      syncStateToJuce({ ui: { presetName: trimmed } });
       return {
-        ok: Boolean(raw.ok),
-        error: typeof raw.error === 'string' ? raw.error : undefined,
-        state: normalizeIncomingState(raw.state) ?? undefined,
+        ok: true,
+        state: { params: { ...currentParams }, ui: { presetName: trimmed, isPresetDirty: false }, hostBpm, userPresets: nextLib },
       };
     }
 
@@ -274,12 +314,15 @@ export const juceBridge = {
   async loadUserPreset(presetName: string, hostBpm: number): Promise<PresetActionResult> {
     const trimmed = presetName.trim();
     if (isJuceWebView()) {
-      const raw = (await invokeJuceNative('loadUserPreset', [trimmed])) as Record<string, unknown> | null;
-      if (!raw) return { ok: false, error: 'Could not communicate with plugin preset manager.' };
+      const library = await loadNativePresetLibrary();
+      const found = library.find((p) => p.name.toLowerCase() === trimmed.toLowerCase());
+      if (!found) return { ok: false, error: 'Preset not found.' };
+      const synced = normalizeIncomingState(await invokeJuceNative('applyPreset', [found.name, found.params]));
       return {
-        ok: Boolean(raw.ok),
-        error: typeof raw.error === 'string' ? raw.error : undefined,
-        state: normalizeIncomingState(raw.state) ?? undefined,
+        ok: true,
+        state: synced
+          ? { ...synced, userPresets: library }
+          : { params: { ...found.params }, ui: { presetName: found.name, isPresetDirty: false }, hostBpm, userPresets: library },
       };
     }
 
@@ -306,12 +349,21 @@ export const juceBridge = {
   ): Promise<PresetActionResult> {
     const trimmed = presetName.trim();
     if (isJuceWebView()) {
-      const raw = (await invokeJuceNative('deleteUserPreset', [trimmed])) as Record<string, unknown> | null;
-      if (!raw) return { ok: false, error: 'Could not communicate with plugin preset manager.' };
+      const library = await loadNativePresetLibrary();
+      const nextLib = library.filter((p) => p.name.toLowerCase() !== trimmed.toLowerCase());
+      if (!(await saveNativePresetLibrary(nextLib))) {
+        return { ok: false, error: 'Could not write the preset library.' };
+      }
+      const wasActiveNative = activePresetName.trim().toLowerCase() === trimmed.toLowerCase();
+      if (wasActiveNative) syncStateToJuce({ ui: { presetName: 'Custom' } });
       return {
-        ok: Boolean(raw.ok),
-        error: typeof raw.error === 'string' ? raw.error : undefined,
-        state: normalizeIncomingState(raw.state) ?? undefined,
+        ok: true,
+        state: {
+          params: { ...currentParams },
+          ui: { presetName: wasActiveNative ? 'Custom' : activePresetName, isPresetDirty: wasActiveNative },
+          hostBpm,
+          userPresets: nextLib,
+        },
       };
     }
 
@@ -334,15 +386,22 @@ export const juceBridge = {
 
   onStateSync(callback: (state: FullPluginState) => void): () => void {
     if (!isJuceWebView()) return () => {};
-    const token = window.__JUCE__!.backend!.addEventListener('stateSync', (raw) => {
+    const backend = window.__JUCE__!.backend!;
+    const handler = (raw: unknown) => {
       const normalized = normalizeIncomingState(raw);
       if (normalized) callback(normalized);
-    });
+    };
+    // stateRestored: host recalled a session/preset; masterState: periodic master snapshot
+    const tokens = ['stateSync', 'stateRestored', 'masterState'].map((evt) =>
+      backend.addEventListener(evt, handler)
+    );
     return () => {
-      try {
-        window.__JUCE__?.backend?.removeEventListener(token);
-      } catch {
-        // Ignore teardown error
+      for (const t of tokens) {
+        try {
+          window.__JUCE__?.backend?.removeEventListener(t);
+        } catch {
+          // Ignore teardown error
+        }
       }
     };
   },

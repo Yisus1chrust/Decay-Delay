@@ -8,7 +8,13 @@ import {
   type PresetActionResult,
   type UserPresetRecord,
 } from './types/plugin';
-import { juceBridge, loadLocalState, saveLocalState } from './bridge/juceBridge';
+import {
+  getJuceInitialState,
+  juceBridge,
+  loadLocalState,
+  saveLocalState,
+  syncStateToJuce,
+} from './bridge/juceBridge';
 import { DecayDelayPedal } from './components/DecayDelayPedal';
 import { DESIGN_H, ViewportScaler } from './components/ViewportScaler';
 
@@ -43,7 +49,7 @@ export default function App() {
   useEffect(() => {
     let mounted = true;
 
-    void juceBridge.requestFullState().then((full) => {
+    void getJuceInitialState().then((full) => {
       if (!mounted) return;
       applyFullState(full);
     });
@@ -81,7 +87,7 @@ export default function App() {
     <K extends keyof DecayDelayParams>(key: K, value: DecayDelayParams[K]) => {
       setParams((prev) => ({ ...prev, [key]: value }));
       setIsPresetDirty(true);
-      juceBridge.setParameter(key, value);
+      syncStateToJuce({ params: { [key]: value } as Partial<DecayDelayParams> });
     },
     []
   );

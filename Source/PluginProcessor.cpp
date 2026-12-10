@@ -14,7 +14,10 @@ const juce::StringArray kAllParamIds {
     DecayDelayAudioProcessor::kParamStereoMode,
     DecayDelayAudioProcessor::kParamTrails,
     DecayDelayAudioProcessor::kParamFreeze,
-    DecayDelayAudioProcessor::kParamBypass
+    DecayDelayAudioProcessor::kParamBypass,
+    DecayDelayAudioProcessor::kParamWowRate,
+    DecayDelayAudioProcessor::kParamWowDepth,
+    DecayDelayAudioProcessor::kParamTapeSat
 };
 } // namespace
 
@@ -35,6 +38,9 @@ DecayDelayAudioProcessor::DecayDelayAudioProcessor()
     trailsParam      = apvts.getRawParameterValue(kParamTrails);
     freezeParam      = apvts.getRawParameterValue(kParamFreeze);
     bypassParam      = apvts.getRawParameterValue(kParamBypass);
+    wowRateParam     = apvts.getRawParameterValue(kParamWowRate);
+    wowDepthParam    = apvts.getRawParameterValue(kParamWowDepth);
+    tapeSatParam     = apvts.getRawParameterValue(kParamTapeSat);
 
     {
         const juce::ScopedLock sl(uiStateLock);
@@ -78,7 +84,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout DecayDelayAudioProcessor::cr
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID(kParamFeedback, 1),
         "Feedback",
-        juce::NormalisableRange<float>(0.0f, 110.0f, 0.1f),
+        juce::NormalisableRange<float>(0.0f, 99.0f, 0.1f),
         58.0f,
         juce::AudioParameterFloatAttributes().withLabel("%")
     ));
@@ -138,6 +144,31 @@ juce::AudioProcessorValueTreeState::ParameterLayout DecayDelayAudioProcessor::cr
         juce::ParameterID(kParamBypass, 1),
         "Bypass",
         false
+    ));
+
+    // Tape behaviours: each one parameterised and enabled by default at a musical level
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID(kParamWowRate, 1),
+        "Wow/Flutter Rate",
+        juce::NormalisableRange<float>(0.1f, 1.0f, 0.01f),
+        0.4f,
+        juce::AudioParameterFloatAttributes().withLabel("Hz")
+    ));
+
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID(kParamWowDepth, 1),
+        "Wow/Flutter Depth",
+        juce::NormalisableRange<float>(0.5f, 2.0f, 0.01f),
+        1.0f,
+        juce::AudioParameterFloatAttributes().withLabel("ms")
+    ));
+
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID(kParamTapeSat, 1),
+        "Tape Saturation",
+        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f),
+        35.0f,
+        juce::AudioParameterFloatAttributes().withLabel("%")
     ));
 
     return { params.begin(), params.end() };
@@ -208,6 +239,9 @@ void DecayDelayAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, ju
     p.trailsEnabled     = trailsParam->load(std::memory_order_relaxed) >= 0.5f;
     p.freezeEnabled     = freezeParam->load(std::memory_order_relaxed) >= 0.5f;
     p.bypassed          = bypassParam->load(std::memory_order_relaxed) >= 0.5f;
+    p.wowRateHz         = wowRateParam->load(std::memory_order_relaxed);
+    p.wowDepthMs        = wowDepthParam->load(std::memory_order_relaxed);
+    p.tapeSatPercent    = tapeSatParam->load(std::memory_order_relaxed);
     p.hostBpm           = getEffectiveBpm();
 
     dspEngine.process(buffer, p);
@@ -278,6 +312,9 @@ juce::var DecayDelayAudioProcessor::getCurrentParamsVar() const {
     paramsObj->setProperty(kParamTrails,      trailsParam->load(std::memory_order_relaxed) >= 0.5f);
     paramsObj->setProperty(kParamFreeze,      freezeParam->load(std::memory_order_relaxed) >= 0.5f);
     paramsObj->setProperty(kParamBypass,      bypassParam->load(std::memory_order_relaxed) >= 0.5f);
+    paramsObj->setProperty(kParamWowRate,     static_cast<double>(wowRateParam->load(std::memory_order_relaxed)));
+    paramsObj->setProperty(kParamWowDepth,    static_cast<double>(wowDepthParam->load(std::memory_order_relaxed)));
+    paramsObj->setProperty(kParamTapeSat,     static_cast<double>(tapeSatParam->load(std::memory_order_relaxed)));
     return juce::var(paramsObj);
 }
 
@@ -289,6 +326,8 @@ juce::var DecayDelayAudioProcessor::getSerializedStateVar(bool includeUserPreset
         const juce::ScopedLock sl(uiStateLock);
         for (int i = 0; i < uiStateTree.getNumProperties(); ++i) {
             const auto name = uiStateTree.getPropertyName(i);
+            if (name == juce::Identifier("userPresetLibrary"))
+                continue; // delivered separately via loadPresets
             uiObj->setProperty(name, uiStateTree.getProperty(name));
         }
     }
@@ -446,6 +485,59 @@ void DecayDelayAudioProcessor::setManualBpmFromUI(double bpm) {
         uiStateTree.setProperty("manualBpm", clamped, nullptr);
     }
     stateRevision.fetch_add(1, std::memory_order_release);
+}
+
+juce::File DecayDelayAudioProcessor::getUserPresetLibraryFile() {
+    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+        .getChildFile("Modular Sound Technologies")
+        .getChildFile("Decay Delay")
+        .getChildFile("UserPresetLibrary.json");
+}
+
+juce::var DecayDelayAudioProcessor::loadUserPresetLibraryForUI() const {
+    // Prefer the on-disk library (shared across sessions/instances), fall back to plugin state
+    const auto file = getUserPresetLibraryFile();
+    if (file.existsAsFile()) {
+        const auto parsed = juce::JSON::parse(file.loadFileAsString());
+        if (parsed.isArray())
+            return parsed;
+    }
+
+    juce::String json;
+    {
+        const juce::ScopedLock sl(uiStateLock);
+        json = uiStateTree.getProperty("userPresetLibrary", "[]").toString();
+    }
+    const auto parsed = juce::JSON::parse(json);
+    return parsed.isArray() ? parsed : juce::var(juce::Array<juce::var>());
+}
+
+bool DecayDelayAudioProcessor::saveUserPresetLibraryFromUI(const juce::var& library) {
+    if (!library.isArray())
+        return false;
+
+    const auto json = juce::JSON::toString(library, true);
+    {
+        const juce::ScopedLock sl(uiStateLock);
+        uiStateTree.setProperty("userPresetLibrary", json, nullptr);
+    }
+
+    const auto file = getUserPresetLibraryFile();
+    const bool dirOk = file.getParentDirectory().createDirectory().wasOk();
+    return dirOk && file.replaceWithText(json);
+}
+
+juce::Point<int> DecayDelayAudioProcessor::getSavedEditorSize() const {
+    const juce::ScopedLock sl(uiStateLock);
+    return { static_cast<int>(uiStateTree.getProperty("editorWidth", 0)),
+             static_cast<int>(uiStateTree.getProperty("editorHeight", 0)) };
+}
+
+void DecayDelayAudioProcessor::setSavedEditorSize(int width, int height) {
+    // Deliberately does NOT bump stateRevision: resizing must not trigger a UI state push
+    const juce::ScopedLock sl(uiStateLock);
+    uiStateTree.setProperty("editorWidth", width, nullptr);
+    uiStateTree.setProperty("editorHeight", height, nullptr);
 }
 
 juce::AudioProcessorEditor* DecayDelayAudioProcessor::createEditor() {
