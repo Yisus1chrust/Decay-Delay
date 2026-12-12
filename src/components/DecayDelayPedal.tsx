@@ -170,7 +170,7 @@ export const DecayDelayPedal: React.FC<DecayDelayPedalProps> = ({
         {/* Subtle Top Edge I/O Silkscreen Legend */}
         <div className="flex items-center justify-between px-10 pb-2 text-[9px] font-mono tracking-[0.16em] text-[#2F4559]/85">
           <span>IN L (MONO) · IN R</span>
-          <span className="hidden sm:inline">9V DC · TAPE DEGRADATION ENGINE</span>
+          <span className="font-semibold tracking-[0.22em] text-[#1A2938]">MODULAR SOUND TECHNOLOGIES</span>
           <span>OUT L · OUT R</span>
         </div>
 
@@ -214,7 +214,7 @@ export const DecayDelayPedal: React.FC<DecayDelayPedalProps> = ({
               label="FEEDBACK"
               value={params.feedback}
               min={0}
-              max={110}
+              max={99}
               step={0.5}
               defaultValue={DEFAULT_PARAMS.feedback}
               displayValue={Math.round(params.feedback).toString()}
@@ -272,6 +272,52 @@ export const DecayDelayPedal: React.FC<DecayDelayPedalProps> = ({
               onChange={(v) => onParamChange('mix', v)}
               onGestureStart={() => onGestureStart('mix')}
               onGestureEnd={() => onGestureEnd('mix')}
+            />
+          </div>
+
+          {/* Tape Transport Character: wow/flutter + saturation */}
+          <div className="mt-3 grid grid-cols-3 gap-2 sm:gap-4 items-center justify-items-center">
+            <RotaryKnob
+              label="WOW RATE"
+              value={params.wowRate}
+              min={0.1}
+              max={1}
+              step={0.01}
+              size="sm"
+              defaultValue={DEFAULT_PARAMS.wowRate}
+              displayValue={params.wowRate.toFixed(2)}
+              unit="Hz"
+              onChange={(v) => onParamChange('wowRate', v)}
+              onGestureStart={() => onGestureStart('wowRate')}
+              onGestureEnd={() => onGestureEnd('wowRate')}
+            />
+            <RotaryKnob
+              label="WOW DEPTH"
+              value={params.wowDepth}
+              min={0.5}
+              max={2}
+              step={0.01}
+              size="sm"
+              defaultValue={DEFAULT_PARAMS.wowDepth}
+              displayValue={params.wowDepth.toFixed(2)}
+              unit="ms"
+              onChange={(v) => onParamChange('wowDepth', v)}
+              onGestureStart={() => onGestureStart('wowDepth')}
+              onGestureEnd={() => onGestureEnd('wowDepth')}
+            />
+            <RotaryKnob
+              label="TAPE SAT"
+              value={params.tapeSat}
+              min={0}
+              max={100}
+              step={0.5}
+              size="sm"
+              defaultValue={DEFAULT_PARAMS.tapeSat}
+              displayValue={Math.round(params.tapeSat).toString()}
+              unit="%"
+              onChange={(v) => onParamChange('tapeSat', v)}
+              onGestureStart={() => onGestureStart('tapeSat')}
+              onGestureEnd={() => onGestureEnd('tapeSat')}
             />
           </div>
 

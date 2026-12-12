@@ -60,6 +60,15 @@ public:
     juce::var deleteUserPresetFromUI(const juce::String& presetName);
     void setManualBpmFromUI(double bpm);
 
+    // Whole user-preset library bridge (callNative('loadPresets') / callNative('savePresets')).
+    // Persisted in plugin state AND mirrored to a JSON file so presets survive across sessions.
+    juce::var loadUserPresetLibraryForUI() const;
+    bool saveUserPresetLibraryFromUI(const juce::var& library);
+
+    // Persisted editor size (read by the editor BEFORE setResizeLimits)
+    juce::Point<int> getSavedEditorSize() const;
+    void setSavedEditorSize(int width, int height);
+
     uint64_t getStateRevision() const noexcept { return stateRevision.load(std::memory_order_acquire); }
     double getLastKnownBpm() const noexcept { return lastHostBpm.load(std::memory_order_relaxed); }
     double getEffectiveBpm() const noexcept {
@@ -83,6 +92,9 @@ public:
     static constexpr const char* kParamTrails      = "trails";
     static constexpr const char* kParamFreeze      = "freeze";
     static constexpr const char* kParamBypass      = "bypass";
+    static constexpr const char* kParamWowRate     = "wowRate";
+    static constexpr const char* kParamWowDepth    = "wowDepth";
+    static constexpr const char* kParamTapeSat     = "tapeSat";
 
 private:
     void applyParamsVarToAPVTS(const juce::var& paramsObj);
@@ -113,6 +125,11 @@ private:
     std::atomic<float>* trailsParam      = nullptr;
     std::atomic<float>* freezeParam      = nullptr;
     std::atomic<float>* bypassParam      = nullptr;
+    std::atomic<float>* wowRateParam     = nullptr;
+    std::atomic<float>* wowDepthParam    = nullptr;
+    std::atomic<float>* tapeSatParam     = nullptr;
+
+    static juce::File getUserPresetLibraryFile();
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(DecayDelayAudioProcessor)
 };

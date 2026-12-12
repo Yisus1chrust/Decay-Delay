@@ -3,7 +3,7 @@ import type { MeterTelemetry } from '../types/plugin';
 
 interface DisintegrationArtPlateProps {
   wear: number;      // 0 - 100
-  feedback: number;  // 0 - 110
+  feedback: number;  // 0 - 99
   freeze: boolean;
   bypassed: boolean;
   telemetry: MeterTelemetry;
