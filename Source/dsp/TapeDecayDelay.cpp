@@ -23,20 +23,28 @@ void TapeDecayDelay::prepare(double sampleRate, int /*maxBlockSize*/) {
     delayLineR.assign(static_cast<size_t>(bufferSize), 0.0f);
     writeIndex = 0;
 
-    // Smooth times calibrated for tactile, zipper-free sweeps & musical tape inertia
-    delaySamplesSmoothedL.reset(currentSampleRate, 0.045);
-    delaySamplesSmoothedR.reset(currentSampleRate, 0.045);
-    feedbackSmoothed.reset(currentSampleRate, 0.018);
-    wearSmoothed.reset(currentSampleRate, 0.025);
-    toneCoeffSmoothed.reset(currentSampleRate, 0.015);
-    hpCoeffSmoothed.reset(currentSampleRate, 0.015);
-    mixSmoothed.reset(currentSampleRate, 0.015);
-    inputFeedGainSmoothed.reset(currentSampleRate, 0.015);
-    wetOutputGainSmoothed.reset(currentSampleRate, 0.015);
+    // All parameter smoothers ramp within the 20-50 ms window (zipper-free, still responsive)
+    feedbackSmoothed.reset(currentSampleRate, 0.030);
+    wearSmoothed.reset(currentSampleRate, 0.040);
+    toneCoeffSmoothed.reset(currentSampleRate, 0.025);
+    hpCoeffSmoothed.reset(currentSampleRate, 0.025);
+    mixSmoothed.reset(currentSampleRate, 0.025);
+    inputFeedGainSmoothed.reset(currentSampleRate, 0.025);
+    wetOutputGainSmoothed.reset(currentSampleRate, 0.025);
+    wowRateSmoothed.reset(currentSampleRate, 0.050);
+    wowDepthSmoothed.reset(currentSampleRate, 0.050);
+    tapeSatSmoothed.reset(currentSampleRate, 0.035);
+
+    // 30 ms equal-power crossfade between read heads on delay-time changes
+    crossfadeInc = 1.0f / static_cast<float>(0.030 * currentSampleRate);
 
     const float defaultSamples = static_cast<float>(0.48 * currentSampleRate);
-    delaySamplesSmoothedL.setCurrentAndTargetValue(defaultSamples);
-    delaySamplesSmoothedR.setCurrentAndTargetValue(defaultSamples);
+    targetDelaySamplesL = targetDelaySamplesR = defaultSamples;
+    tapL.reset(defaultSamples);
+    tapR.reset(defaultSamples);
+    wowRateSmoothed.setCurrentAndTargetValue(0.4f);
+    wowDepthSmoothed.setCurrentAndTargetValue(1.0f);
+    tapeSatSmoothed.setCurrentAndTargetValue(0.35f);
     feedbackSmoothed.setCurrentAndTargetValue(0.58f);
     wearSmoothed.setCurrentAndTargetValue(0.42f);
     toneCoeffSmoothed.setCurrentAndTargetValue(cutoffToOnePoleCoeff(6400.0f, currentSampleRate));
@@ -52,6 +60,8 @@ void TapeDecayDelay::reset() {
     std::fill(delayLineL.begin(), delayLineL.end(), 0.0f);
     std::fill(delayLineR.begin(), delayLineR.end(), 0.0f);
     writeIndex = 0;
+    tapL.reset(targetDelaySamplesL);
+    tapR.reset(targetDelaySamplesR);
 
     toneLpfL.reset();
     toneLpfR.reset();
@@ -97,39 +107,32 @@ float TapeDecayDelay::computeSyncedDelayMs(int divisionIndex, double bpm) noexce
     return static_cast<float>(std::clamp(quarterMs * kMultipliers[static_cast<size_t>(idx)], 20.0, 3800.0));
 }
 
-float TapeDecayDelay::readCubicHermite(const std::vector<float>& line, float readPos) const noexcept {
-    while (readPos < 0.0f)
-        readPos += static_cast<float>(bufferSize);
-    while (readPos >= static_cast<float>(bufferSize))
-        readPos -= static_cast<float>(bufferSize);
+float TapeDecayDelay::readLinear(const std::vector<float>& line, float readPos) const noexcept {
+    // High-resolution fractional read: linear interpolation between adjacent
+    // samples gives sub-sample delay accuracy with no added ringing.
+    const float size = static_cast<float>(bufferSize);
+    readPos = std::fmod(readPos, size);
+    if (readPos < 0.0f)
+        readPos += size;
 
-    const int i1 = static_cast<int>(readPos);
-    const float frac = readPos - static_cast<float>(i1);
-
-    const int i0 = (i1 - 1 + bufferSize) % bufferSize;
-    const int i2 = (i1 + 1) % bufferSize;
-    const int i3 = (i1 + 2) % bufferSize;
+    const int i0 = std::min(static_cast<int>(readPos), bufferSize - 1);
+    const int i1 = (i0 + 1) % bufferSize;
+    const float frac = readPos - static_cast<float>(i0);
 
     const float y0 = line[static_cast<size_t>(i0)];
     const float y1 = line[static_cast<size_t>(i1)];
-    const float y2 = line[static_cast<size_t>(i2)];
-    const float y3 = line[static_cast<size_t>(i3)];
-
-    const float c0 = y1;
-    const float c1 = 0.5f * (y2 - y0);
-    const float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
-    const float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
-
-    return ((c3 * frac + c2) * frac + c1) * frac + c0;
+    return y0 + frac * (y1 - y0);
 }
 
-float TapeDecayDelay::saturateTape(float sample, float wearNorm) noexcept {
-    // Asymmetric magnetic tape hysteresis + soft ceiling for musical self-oscillation
-    const float drive = 1.05f + wearNorm * 2.35f;
-    const float bias = 0.045f * wearNorm;
-    const float shaped = std::tanh(drive * (sample + bias)) - std::tanh(drive * bias);
-    const float compensated = shaped / (0.85f + 0.42f * wearNorm);
-    return std::clamp(compensated, -1.25f, 1.25f);
+float TapeDecayDelay::saturateTape(float sample, float satNorm, float wearNorm) const noexcept {
+    // Gentle asymmetric tape saturation on the feedback path.
+    // Unity small-signal gain; satNorm blends from clean (0) to saturated (1).
+    if (satNorm <= 0.0001f)
+        return sample;
+    const float drive = 1.0f + satNorm * 2.5f;
+    const float bias = 0.02f + 0.03f * wearNorm;           // asymmetry -> even harmonics
+    const float shaped = (std::tanh(drive * (sample + bias)) - std::tanh(drive * bias)) / drive;
+    return sample + satNorm * (shaped - sample);
 }
 
 float TapeDecayDelay::nextNoiseSample() noexcept {
@@ -167,16 +170,19 @@ void TapeDecayDelay::process(juce::AudioBuffer<float>& buffer, const TapeDelayPa
         static_cast<float>(bufferSize - 32)
     );
 
-    delaySamplesSmoothedL.setTargetValue(baseSamples);
-    delaySamplesSmoothedR.setTargetValue(targetSamplesR);
+    targetDelaySamplesL = baseSamples;
+    targetDelaySamplesR = targetSamplesR;
 
     const float effectiveFeedback = params.freezeEnabled
         ? 0.992f
-        : std::clamp(params.feedbackPercent * 0.01f, 0.0f, 1.10f);
+        : std::clamp(params.feedbackPercent * 0.01f, 0.0f, 0.99f);
     feedbackSmoothed.setTargetValue(effectiveFeedback);
 
     const float targetWear = std::clamp(params.wearPercent * 0.01f, 0.0f, 1.0f);
     wearSmoothed.setTargetValue(targetWear);
+    wowRateSmoothed.setTargetValue(std::clamp(params.wowRateHz, 0.1f, 1.0f));
+    wowDepthSmoothed.setTargetValue(std::clamp(params.wowDepthMs, 0.5f, 2.0f));
+    tapeSatSmoothed.setTargetValue(std::clamp(params.tapeSatPercent * 0.01f, 0.0f, 1.0f));
 
     toneCoeffSmoothed.setTargetValue(cutoffToOnePoleCoeff(params.toneCutoffHz, currentSampleRate));
     hpCoeffSmoothed.setTargetValue(cutoffToOnePoleCoeff(params.highPassHz, currentSampleRate));
@@ -189,8 +195,6 @@ void TapeDecayDelay::process(juce::AudioBuffer<float>& buffer, const TapeDelayPa
     wetOutputGainSmoothed.setTargetValue(targetWetOut);
 
     const float invSampleRate = 1.0f / static_cast<float>(currentSampleRate);
-    const float wowIncL = kTwoPi * 0.37f * invSampleRate;
-    const float wowIncR = kTwoPi * 0.43f * invSampleRate;
     const float flutterIncL = kTwoPi * 5.20f * invSampleRate;
     const float flutterIncR = kTwoPi * 5.65f * invSampleRate;
     const float driftCoeff = cutoffToOnePoleCoeff(2.2f, currentSampleRate);
@@ -209,8 +213,22 @@ void TapeDecayDelay::process(juce::AudioBuffer<float>& buffer, const TapeDelayPa
         const float dryL = leftPtr[i];
         const float dryR = (rightPtr != nullptr) ? rightPtr[i] : dryL;
 
-        const float dSamplesL = delaySamplesSmoothedL.getNextValue();
-        const float dSamplesR = delaySamplesSmoothedR.getNextValue();
+        // Start a new head crossfade whenever the target delay moved and no fade is running
+        auto updateTap = [](CrossfadeTap& tap, float target) noexcept {
+            if (!tap.fading && std::abs(target - tap.activeSamples) > 0.5f) {
+                tap.pendingSamples = target;
+                tap.fadePos = 0.0f;
+                tap.fading = true;
+            }
+        };
+        updateTap(tapL, targetDelaySamplesL);
+        updateTap(tapR, targetDelaySamplesR);
+        const float dSamplesL = tapL.activeSamples;
+        const float wowRate = wowRateSmoothed.getNextValue();
+        const float wowDepthMs = wowDepthSmoothed.getNextValue();
+        const float sat = tapeSatSmoothed.getNextValue();
+        const float wowIncL = kTwoPi * wowRate * invSampleRate;
+        const float wowIncR = kTwoPi * wowRate * 1.16f * invSampleRate;
         const float fb = feedbackSmoothed.getNextValue();
         const float wear = wearSmoothed.getNextValue();
         const float toneCoeff = toneCoeffSmoothed.getNextValue();
@@ -234,19 +252,35 @@ void TapeDecayDelay::process(juce::AudioBuffer<float>& buffer, const TapeDelayPa
         const float driftL = driftNoiseL.processLowPass(nL, driftCoeff);
         const float driftR = driftNoiseR.processLowPass(nR, driftCoeff);
 
-        const float wowDepthSamples = (0.00025f + wear * wear * 0.0048f) * static_cast<float>(currentSampleRate);
-        const float flutterDepthSamples = (0.00004f + wear * 0.00065f) * static_cast<float>(currentSampleRate);
+        // Wow depth is the user parameter (±0.5..2 ms); flutter is a small fixed-rate component
+        const float wowDepthSamples = wowDepthMs * 0.001f * static_cast<float>(currentSampleRate);
+        const float flutterDepthSamples = (0.00003f + wear * 0.00012f) * static_cast<float>(currentSampleRate);
 
         const float modL = (std::sin(wowPhaseL) + 0.55f * driftL) * wowDepthSamples
                          + std::sin(flutterPhaseL) * flutterDepthSamples;
         const float modR = (std::sin(wowPhaseR) + 0.55f * driftR) * wowDepthSamples
                          + std::sin(flutterPhaseR) * flutterDepthSamples;
 
-        const float readPosL = static_cast<float>(writeIndex) - std::clamp(dSamplesL + modL, 32.0f, static_cast<float>(bufferSize - 8));
-        const float readPosR = static_cast<float>(writeIndex) - std::clamp(dSamplesR + modR, 32.0f, static_cast<float>(bufferSize - 8));
+        auto readTap = [this](const std::vector<float>& line, CrossfadeTap& tap, float mod) noexcept {
+            const float maxD = static_cast<float>(bufferSize - 8);
+            const float w = static_cast<float>(writeIndex);
+            const float a = readLinear(line, w - std::clamp(tap.activeSamples + mod, 32.0f, maxD));
+            if (!tap.fading)
+                return a;
+            const float b = readLinear(line, w - std::clamp(tap.pendingSamples + mod, 32.0f, maxD));
+            const float theta = tap.fadePos * 1.57079632679f;
+            const float out = a * std::cos(theta) + b * std::sin(theta);
+            tap.fadePos += crossfadeInc;
+            if (tap.fadePos >= 1.0f) {
+                tap.activeSamples = tap.pendingSamples;
+                tap.fading = false;
+                tap.fadePos = 0.0f;
+            }
+            return out;
+        };
 
-        float delayedL = readCubicHermite(delayLineL, readPosL);
-        float delayedR = readCubicHermite(delayLineR, readPosR);
+        float delayedL = readTap(delayLineL, tapL, modL);
+        float delayedR = readTap(delayLineR, tapR, modR);
 
         // Progressive tape oxide erosion / micro-dropouts (inspired by The Disintegration Loops)
         if (wear > 0.12f) {
@@ -296,9 +330,9 @@ void TapeDecayDelay::process(juce::AudioBuffer<float>& buffer, const TapeDelayPa
         procL = hpFilterL.processHighPass(procL, hpCoeff);
         procR = hpFilterR.processHighPass(procR, hpCoeff);
 
-        // Magnetic tape saturation & DC blocking
-        procL = dcBlockL.processHighPass(saturateTape(procL, wear), dcBlockCoeff);
-        procR = dcBlockR.processHighPass(saturateTape(procR, wear), dcBlockCoeff);
+        // Gentle magnetic tape saturation on the feedback path & DC blocking
+        procL = dcBlockL.processHighPass(saturateTape(procL, sat, wear), dcBlockCoeff);
+        procR = dcBlockR.processHighPass(saturateTape(procR, sat, wear), dcBlockCoeff);
 
         // Subtle analog tape hiss modulated by signal presence & wear
         const float tapeActivity = std::min(1.0f, (std::abs(procL) + std::abs(procR) + std::abs(dryL) + std::abs(dryR)) * 3.5f);
@@ -330,7 +364,7 @@ void TapeDecayDelay::process(juce::AudioBuffer<float>& buffer, const TapeDelayPa
             writeR = dryR * inFeed + ((1.0f - cross) * wetR + cross * wetL) * fb;
         }
 
-        // Soft protective limiter before tape write head so >100% feedback self-oscillates warmly
+        // Soft protective limiter before the write head (keeps freeze / high feedback bounded)
         delayLineL[static_cast<size_t>(writeIndex)] = std::tanh(writeL * 0.92f) / 0.92f;
         delayLineR[static_cast<size_t>(writeIndex)] = std::tanh(writeR * 0.92f) / 0.92f;
 

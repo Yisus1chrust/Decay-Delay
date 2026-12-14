@@ -12,7 +12,10 @@ struct TapeDelayParams {
     float delayTimeMs = 480.0f;
     bool  syncEnabled = false;
     int   syncDivisionIndex = 3; // 0:1/16, 1:1/8, 2:1/8D, 3:1/4, 4:1/4D, 5:1/2, 6:1/1, 7:1/8T, 8:1/4T
-    float feedbackPercent = 58.0f;
+    float feedbackPercent = 58.0f;   // 0..99 %
+    float wowRateHz = 0.4f;          // 0.1..1 Hz wow/flutter LFO rate
+    float wowDepthMs = 1.0f;         // 0.5..2 ms read-pointer modulation depth
+    float tapeSatPercent = 35.0f;    // 0..100 % feedback-path tape saturation
     float wearPercent = 42.0f;
     float toneCutoffHz = 6400.0f;
     float highPassHz = 95.0f;
@@ -43,8 +46,19 @@ public:
 
 private:
     static float computeSyncedDelayMs(int divisionIndex, double bpm) noexcept;
-    float readCubicHermite(const std::vector<float>& line, float readPos) const noexcept;
-    float saturateTape(float sample, float wearNorm) noexcept;
+    float readLinear(const std::vector<float>& line, float readPos) const noexcept;
+    float saturateTape(float sample, float satNorm, float wearNorm) const noexcept;
+
+    // Dual read-head crossfader: delay-time changes are rendered as a short
+    // equal-power crossfade between the old and new tap instead of sweeping
+    // the read pointer, so time changes never click or zip.
+    struct CrossfadeTap {
+        float activeSamples = 0.0f;
+        float pendingSamples = 0.0f;
+        float fadePos = 0.0f;   // 0..1
+        bool  fading = false;
+        void reset(float samples) noexcept { activeSamples = pendingSamples = samples; fadePos = 0.0f; fading = false; }
+    };
     float nextNoiseSample() noexcept;
 
     struct OnePoleFilter {
@@ -70,8 +84,13 @@ private:
     std::vector<float> delayLineR;
 
     // Smoothers (zero zipper noise / clickless parameter sweeps)
-    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> delaySamplesSmoothedL;
-    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> delaySamplesSmoothedR;
+    CrossfadeTap tapL, tapR;
+    float targetDelaySamplesL = 0.0f;
+    float targetDelaySamplesR = 0.0f;
+    float crossfadeInc = 0.0f;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> wowRateSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> wowDepthSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> tapeSatSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> feedbackSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> wearSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> toneCoeffSmoothed;

@@ -91,7 +91,7 @@ juce::File PresetManager::findExistingFileForName(const juce::String& presetName
 
     for (const auto& f : files) {
         if (const auto parsed = parsePresetFile(f)) {
-            const auto storedName = parsed->getProperty("name").toString().trim();
+            const auto storedName = parsed->getProperty("name", {}).toString().trim();
             if (storedName.equalsIgnoreCase(trimmed))
                 return f;
         }
@@ -120,8 +120,8 @@ juce::Array<juce::var> PresetManager::listUserPresets() const {
 
     for (const auto& file : files) {
         if (const auto parsed = parsePresetFile(file)) {
-            const auto name = parsed->getProperty("name").toString().trim();
-            const auto params = parsed->getProperty("params");
+            const auto name = parsed->getProperty("name", {}).toString().trim();
+            const auto params = parsed->getProperty("params", {});
 
             auto* obj = new juce::DynamicObject();
             obj->setProperty("name", name);
@@ -149,7 +149,7 @@ std::optional<juce::var> PresetManager::loadUserPresetParams(const juce::String&
     const juce::ScopedLock sl(diskLock);
     const auto file = findExistingFileForName(presetName);
     if (const auto parsed = parsePresetFile(file))
-        return parsed->getProperty("params");
+        return parsed->getProperty("params", {});
     return std::nullopt;
 }
 
@@ -185,7 +185,7 @@ bool PresetManager::saveUserPreset(const juce::String& presetName,
         int suffix = 2;
         while (targetFile.existsAsFile()) {
             if (const auto parsed = parsePresetFile(targetFile)) {
-                if (parsed->getProperty("name").toString().trim().equalsIgnoreCase(trimmed))
+                if (parsed->getProperty("name", {}).toString().trim().equalsIgnoreCase(trimmed))
                     break;
             }
             targetFile = dir.getChildFile(baseStem + "_" + juce::String(suffix++) + kPresetFileExtension);

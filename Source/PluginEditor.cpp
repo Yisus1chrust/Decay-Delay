@@ -1,87 +1,9 @@
 #include "PluginEditor.h"
 #include "BinaryData.h"
 
-namespace {
-
-juce::String getMimeTypeForExtension(const juce::String& path) {
-    const auto ext = path.fromLastOccurrenceOf(".", false, false).toLowerCase();
-    if (ext == "html" || ext == "htm") return "text/html; charset=utf-8";
-    if (ext == "js"   || ext == "mjs") return "application/javascript; charset=utf-8";
-    if (ext == "css")                  return "text/css; charset=utf-8";
-    if (ext == "svg")                  return "image/svg+xml";
-    if (ext == "png")                  return "image/png";
-    if (ext == "jpg"  || ext == "jpeg") return "image/jpeg";
-    if (ext == "webp")                 return "image/webp";
-    if (ext == "woff2")                return "font/woff2";
-    if (ext == "woff")                 return "font/woff";
-    if (ext == "json")                 return "application/json; charset=utf-8";
-    if (ext == "ico")                  return "image/x-icon";
-    return "application/octet-stream";
-}
-
-std::vector<std::byte> streamToByteVector(juce::InputStream& stream) {
-    juce::MemoryBlock mb;
-    stream.readIntoMemoryBlock(mb);
-    std::vector<std::byte> bytes(mb.getSize());
-    if (mb.getSize() > 0)
-        std::memcpy(bytes.data(), mb.getData(), mb.getSize());
-    return bytes;
-}
-
-juce::String normalizeArchivePath(juce::String path) {
-    path = path.replaceCharacter('\\', '/');
-    while (path.startsWith("./"))
-        path = path.substring(2);
-    return path.trimCharactersAtStart("/");
-}
-
-int findZipEntryIndex(const juce::ZipFile& zip, const juce::String& targetPath) {
-    const auto normalizedTarget = normalizeArchivePath(targetPath);
-    for (int i = 0; i < zip.getNumEntries(); ++i) {
-        if (const auto* entry = zip.getEntry(i)) {
-            if (normalizeArchivePath(entry->filename).equalsIgnoreCase(normalizedTarget))
-                return i;
-        }
-    }
-    return -1;
-}
-
-juce::File findExternalWebUiDir() {
-    const auto exeFile = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
-    const auto exeDir = exeFile.getParentDirectory();
-
-    const std::array<juce::File, 4> candidates = {
-        exeDir.getChildFile("Resources").getChildFile("WebUI"),
-        exeDir.getParentDirectory().getChildFile("Resources").getChildFile("WebUI"),
-        exeDir.getChildFile("WebUI"),
-        juce::File::getCurrentWorkingDirectory().getChildFile("dist")
-    };
-
-    for (const auto& dir : candidates) {
-        if (dir.getChildFile("index.html").existsAsFile())
-            return dir;
-    }
-    return {};
-}
-
-} // namespace
-
 DecayDelayAudioProcessorEditor::DecayDelayAudioProcessorEditor(DecayDelayAudioProcessor& p)
-    : AudioProcessorEditor(&p), audioProcessor(p) {
-    setResizable(true, true);
-    setResizeLimits(780, 520, 1280, 860);
-    setSize(890, 590);
-
-    // Load embedded web_ui.zip from BinaryData for sandbox-proof cross-platform resource serving
-    if (BinaryData::web_ui_zipSize > 0) {
-        auto memStream = std::make_unique<juce::MemoryInputStream>(
-            BinaryData::web_ui_zip,
-            static_cast<size_t>(BinaryData::web_ui_zipSize),
-            false
-        );
-        embeddedWebAssets = std::make_unique<juce::ZipFile>(memStream.release(), true);
-    }
-
+    : AudioProcessorEditor(&p), audioProcessor(p)
+{
     auto options = juce::WebBrowserComponent::Options{}
         .withNativeIntegrationEnabled()
         .withKeepPageLoadedWhenBrowserIsHidden()
@@ -175,6 +97,19 @@ DecayDelayAudioProcessorEditor::DecayDelayAudioProcessorEditor(DecayDelayAudioPr
             }
         )
         .withNativeFunction(
+            "loadPresets",
+            [this](const juce::Array<juce::var>&, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                completion(audioProcessor.loadUserPresetLibraryForUI());
+            }
+        )
+        .withNativeFunction(
+            "savePresets",
+            [this](const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                const bool ok = args.size() >= 1 && audioProcessor.saveUserPresetLibraryFromUI(args[0]);
+                completion(ok);
+            }
+        )
+        .withNativeFunction(
             "setManualBpm",
             [this](const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                 const double bpm = args.size() >= 1 ? static_cast<double>(args[0]) : 0.0;
@@ -204,7 +139,20 @@ DecayDelayAudioProcessorEditor::DecayDelayAudioProcessorEditor(DecayDelayAudioPr
     addAndMakeVisible(*webView);
 
     webView->goToURL(juce::WebBrowserComponent::getResourceProviderRoot());
-    startTimerHz(30);
+
+    // Read the persisted size BEFORE setResizeLimits: setResizeLimits() calls
+    // setBoundsConstrained(), which would otherwise fire resized() at the
+    // minimum size and overwrite the stored value.
+    const auto saved = audioProcessor.getSavedEditorSize();
+    const int initialW = saved.x > 0 ? juce::jlimit(400, 2560, saved.x) : 890;
+    const int initialH = saved.y > 0 ? juce::jlimit(300, 1600, saved.y) : 590;
+
+    setResizable(true, true);
+    setResizeLimits(400, 300, 2560, 1600);
+    setSize(initialW, initialH);
+    sizeRestored = true;
+
+    startTimer(100); // 100 ms: state sync + live metering
 }
 
 DecayDelayAudioProcessorEditor::~DecayDelayAudioProcessorEditor() {
@@ -219,6 +167,9 @@ void DecayDelayAudioProcessorEditor::paint(juce::Graphics& g) {
 void DecayDelayAudioProcessorEditor::resized() {
     if (webView != nullptr)
         webView->setBounds(getLocalBounds());
+
+    if (sizeRestored)
+        audioProcessor.setSavedEditorSize(getWidth(), getHeight());
 }
 
 void DecayDelayAudioProcessorEditor::timerCallback() {
@@ -228,7 +179,10 @@ void DecayDelayAudioProcessorEditor::timerCallback() {
     const auto currentRev = audioProcessor.getStateRevision();
     if (currentRev != lastSyncedRevision) {
         lastSyncedRevision = currentRev;
-        webView->emitEventIfBrowserIsVisible("stateSync", audioProcessor.getSerializedStateVar());
+        const auto state = audioProcessor.getSerializedStateVar();
+        webView->emitEventIfBrowserIsVisible("stateSync", state);
+        webView->emitEventIfBrowserIsVisible("stateRestored", state);
+        webView->emitEventIfBrowserIsVisible("masterState", state);
     }
 
     const auto telemetry = audioProcessor.getTelemetry();
@@ -241,49 +195,43 @@ void DecayDelayAudioProcessorEditor::timerCallback() {
     webView->emitEventIfBrowserIsVisible("meterUpdate", juce::var(meterObj));
 }
 
+juce::String DecayDelayAudioProcessorEditor::getMimeTypeForExtension(const juce::String& path)
+{
+    const auto ext = path.fromLastOccurrenceOf(".", false, false).toLowerCase();
+    if (ext == "html" || ext == "htm") return "text/html; charset=utf-8";
+    if (ext == "js"   || ext == "mjs") return "application/javascript; charset=utf-8";
+    if (ext == "css")                  return "text/css; charset=utf-8";
+    if (ext == "svg")                  return "image/svg+xml";
+    if (ext == "png")                  return "image/png";
+    if (ext == "jpg"  || ext == "jpeg") return "image/jpeg";
+    if (ext == "webp")                 return "image/webp";
+    if (ext == "woff2")                return "font/woff2";
+    if (ext == "woff")                 return "font/woff";
+    if (ext == "json")                 return "application/json; charset=utf-8";
+    if (ext == "ico")                  return "image/x-icon";
+    return "application/octet-stream";
+}
+
 std::optional<juce::WebBrowserComponent::Resource>
-DecayDelayAudioProcessorEditor::handleResourceRequest(const juce::String& url) {
-    auto cleanPath = normalizeArchivePath(
-        url.upToFirstOccurrenceOf("?", false, false)
-           .upToFirstOccurrenceOf("#", false, false)
-    );
+DecayDelayAudioProcessorEditor::handleResourceRequest(const juce::String& url)
+{
+    auto path = url.upToFirstOccurrenceOf("?", false, false)
+                   .upToFirstOccurrenceOf("#", false, false)
+                   .trimCharactersAtStart("/");
 
-    if (cleanPath.isEmpty())
-        cleanPath = "index.html";
+    if (path.isEmpty())
+        path = "index.html";
 
-    // 1. Primary path: Serve from embedded BinaryData web_ui.zip (100% sandbox-safe across AU/VST3/Standalone)
-    if (embeddedWebAssets != nullptr) {
-        int entryIndex = findZipEntryIndex(*embeddedWebAssets, cleanPath);
-        if (entryIndex < 0 && !cleanPath.contains("."))
-            entryIndex = findZipEntryIndex(*embeddedWebAssets, "index.html");
+    // Prevent directory traversal
+    if (path.contains(".."))
+        return std::nullopt;
 
-        if (entryIndex >= 0) {
-            if (auto stream = std::unique_ptr<juce::InputStream>(embeddedWebAssets->createStreamForEntry(entryIndex))) {
-                const auto* entry = embeddedWebAssets->getEntry(entryIndex);
-                const auto resolvedName = entry != nullptr ? entry->filename : cleanPath;
-                return juce::WebBrowserComponent::Resource {
-                    streamToByteVector(*stream),
-                    getMimeTypeForExtension(resolvedName)
-                };
-            }
-        }
-    }
-
-    // 2. Fallback path: Serve from copied binary Resources/WebUI folder
-    const auto webDir = findExternalWebUiDir();
-    if (webDir.isDirectory()) {
-        auto targetFile = webDir.getChildFile(cleanPath);
-        if (!targetFile.existsAsFile() && !cleanPath.contains("."))
-            targetFile = webDir.getChildFile("index.html");
-
-        if (targetFile.existsAsFile()) {
-            if (auto stream = targetFile.createInputStream()) {
-                return juce::WebBrowserComponent::Resource {
-                    streamToByteVector(*stream),
-                    getMimeTypeForExtension(targetFile.getFileName())
-                };
-            }
-        }
+    // Single self-contained page embedded via BinaryData (dist/index.html)
+    if (path == "index.html")
+    {
+        std::vector<std::byte> bytes(static_cast<size_t>(BinaryData::index_htmlSize));
+        std::memcpy(bytes.data(), BinaryData::index_html, bytes.size());
+        return juce::WebBrowserComponent::Resource { std::move(bytes), getMimeTypeForExtension(path) };
     }
 
     return std::nullopt;

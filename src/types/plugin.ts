@@ -4,7 +4,7 @@ export interface DecayDelayParams {
   delayTime: number;     // 20 - 2000 ms
   syncEnabled: boolean;
   syncDivision: number;  // 0..8
-  feedback: number;      // 0 - 110 %
+  feedback: number;      // 0 - 99 %
   wear: number;          // 0 - 100 %
   tone: number;          // 600 - 16000 Hz
   highPass: number;      // 30 - 800 Hz
@@ -13,6 +13,9 @@ export interface DecayDelayParams {
   trails: boolean;
   freeze: boolean;
   bypass: boolean;
+  wowRate: number;       // 0.1 - 1 Hz   (tape wow/flutter LFO rate)
+  wowDepth: number;      // 0.5 - 2 ms   (read-pointer modulation depth)
+  tapeSat: number;       // 0 - 100 %    (feedback-path saturation)
 }
 
 export interface PluginUiState {
@@ -84,6 +87,9 @@ export const DEFAULT_PARAMS: DecayDelayParams = {
   trails: true,
   freeze: false,
   bypass: false,
+  wowRate: 0.4,
+  wowDepth: 1.0,
+  tapeSat: 35,
 };
 
 export interface DecayDelayPreset {
